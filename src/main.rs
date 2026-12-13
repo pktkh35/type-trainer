@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod layout;
+mod updater;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -112,6 +113,7 @@ struct App {
     held: Vec<(usize, usize)>,
     shift_held: bool,
     last_wrong_key: Option<(usize, usize)>,
+    update: updater::Shared,
 }
 
 impl App {
@@ -132,6 +134,7 @@ impl App {
             held: vec![],
             shift_held: false,
             last_wrong_key: None,
+            update: updater::spawn_check(cc.egui_ctx.clone()),
         };
         app.restart();
         app
@@ -354,8 +357,39 @@ impl App {
                     self.restart();
                 }
                 ui.label(egui::RichText::new("F2 สลับภาษา").color(FAINT).size(13.0));
+                ui.add_space(12.0);
+                self.update_badge(ui);
             });
         });
+    }
+
+    fn update_badge(&self, ui: &mut egui::Ui) {
+        let state = self.update.lock().map(|g| g.clone()).unwrap_or(updater::UpdateState::UpToDate);
+        let small = |t: String, c: Color32| egui::RichText::new(t).size(13.0).color(c);
+        match state {
+            updater::UpdateState::Installed { version } => {
+                let btn = egui::Button::new(
+                    egui::RichText::new(format!("อัปเดตเป็น v{version} แล้ว · เปิดใหม่")).color(ACCENT_INK),
+                )
+                .fill(ACCENT)
+                .min_size(Vec2::new(0.0, 28.0));
+                if ui.add(btn).on_hover_text("เวอร์ชันใหม่จะเริ่มทำงานเมื่อเปิดโปรแกรมใหม่").clicked() {
+                    updater::relaunch(ui.ctx());
+                }
+            }
+            updater::UpdateState::Downloading { version, progress } => {
+                ui.label(small(format!("กำลังอัปเดต v{version} {:.0}%", progress * 100.0), MUTED));
+            }
+            updater::UpdateState::Available { version } => {
+                ui.label(small(format!("มีเวอร์ชันใหม่ v{version}"), ACCENT));
+            }
+            updater::UpdateState::Failed(err) => {
+                ui.label(small(format!("v{}", updater::CURRENT), FAINT)).on_hover_text(err);
+            }
+            updater::UpdateState::Checking | updater::UpdateState::UpToDate => {
+                ui.label(small(format!("v{}", updater::CURRENT), FAINT));
+            }
+        }
     }
 
     fn stats_row(&self, ui: &mut egui::Ui) {
