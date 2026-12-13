@@ -706,7 +706,12 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("ฝึกพิมพ์สัมผัส")
             .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([820.0, 560.0]),
+            .with_min_inner_size([820.0, 560.0])
+            .with_icon(Arc::new(egui::IconData {
+                rgba: include_bytes!("../assets/icon_64.rgba").to_vec(),
+                width: 64,
+                height: 64,
+            })),
         multisampling: 0,
         ..Default::default()
     };
