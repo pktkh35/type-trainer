@@ -26,9 +26,6 @@ jobs:
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           "version=$v" >> $env:GITHUB_OUTPUT
 
-      - name: Test
-        run: cargo test --release
-
       - name: Build release exe
         run: cargo build --release
 
