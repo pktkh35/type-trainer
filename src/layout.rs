@@ -1,6 +1,6 @@
 //! ผังแป้นพิมพ์ (ANSI) พร้อมตัวอักษรอังกฤษ (QWERTY) และไทย (เกษมณี)
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Lang {
     Th,
     En,

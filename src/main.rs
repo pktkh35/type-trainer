@@ -2,7 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod layout;
+mod settings;
 mod updater;
+mod words;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -57,41 +59,6 @@ fn finger_name(f: u8) -> &'static str {
     }
 }
 
-// ---------- บทเรียน ----------
-struct Lesson {
-    title: &'static str,
-    text: &'static str,
-}
-
-const TH_LESSONS: &[Lesson] = &[
-    Lesson { title: "แถวเหย้า", text: "ฟหกด ่าสว ฟหกด ่าสว ดก หฟ าส ว่ ดาว สาว หาว" },
-    Lesson { title: "แถวเหย้า + เ ้", text: "เดา เกา เสา ด้วย ห้า ก้าว เห็ด ว่า สา เวลา" },
-    Lesson { title: "แถวบน", text: "ไร พบ นี้ ยิ้ม ไป บ้าน ระวัง ลม ร้อน พี่ น้อง" },
-    Lesson { title: "แถวล่าง", text: "แม่ ทำ ใจ ผม ปลา อิ่ม มือ ทาง ฝน แปลก ใหม่" },
-    Lesson { title: "คำทั่วไป", text: "การ เรียน คอมพิวเตอร์ ข้อมูล โปรแกรม ระบบ ผู้ใช้" },
-    Lesson { title: "ประโยค 1", text: "วันนี้อากาศดีมาก เหมาะกับการออกไปเดินเล่นที่สวน" },
-    Lesson { title: "ประโยค 2", text: "ฝึกพิมพ์สัมผัสทุกวัน วันละสิบห้านาที จะพิมพ์ได้เร็วขึ้น" },
-    Lesson { title: "ใช้ Shift", text: "ฤดูฝน ศึกษา ษัตริย์ ธนาคาร ฎีกา ณ ที่นี้ ฯลฯ ฉลาด" },
-];
-
-const EN_LESSONS: &[Lesson] = &[
-    Lesson { title: "Home row", text: "asdf jkl; asdf jkl; fjdk sla; dad sad lad fall" },
-    Lesson { title: "Home + G H", text: "had has glad hall flag gash shall dash lash" },
-    Lesson { title: "Top row", text: "we were quiet your type tire pour quote report" },
-    Lesson { title: "Bottom row", text: "zinc vox cabin men mix bomb van climb maze" },
-    Lesson { title: "Pangram", text: "the quick brown fox jumps over the lazy dog" },
-    Lesson { title: "Capitals", text: "Rust Makes Fast And Safe Programs On Windows" },
-    Lesson { title: "Punctuation", text: "Hello, world! Is it done? Yes: \"ready\" (100%)." },
-    Lesson { title: "Code", text: "fn main() { let x = vec![1, 2, 3]; println!(\"{x:?}\"); }" },
-];
-
-fn lessons(lang: Lang) -> &'static [Lesson] {
-    match lang {
-        Lang::Th => TH_LESSONS,
-        Lang::En => EN_LESSONS,
-    }
-}
-
 // ---------- สถานะ ----------
 #[derive(Clone, Copy)]
 struct Typed {
@@ -102,7 +69,8 @@ struct Typed {
 struct App {
     layout: Layout,
     lang: Lang,
-    lesson: usize,
+    level: usize,
+    words: words::WordSource,
     target: Vec<char>,
     typed: Vec<Typed>,
     started: Option<Instant>,
@@ -114,16 +82,20 @@ struct App {
     shift_held: bool,
     last_wrong_key: Option<(usize, usize)>,
     update: updater::Shared,
+    /// ตำแหน่งแถบด้านบน ใช้เช็กว่าเมาส์ชี้อยู่ไหม (โหมดโฟกัส)
+    bar_rect: Rect,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
         style(&cc.egui_ctx);
+        let saved = settings::load();
         let mut app = Self {
             layout: Layout::new(),
-            lang: Lang::Th,
-            lesson: 0,
+            lang: saved.lang,
+            level: saved.level,
+            words: words::WordSource::new(),
             target: vec![],
             typed: vec![],
             started: None,
@@ -135,34 +107,56 @@ impl App {
             shift_held: false,
             last_wrong_key: None,
             update: updater::spawn_check(cc.egui_ctx.clone()),
+            bar_rect: Rect::NOTHING,
         };
-        app.restart();
+        app.new_round();
         app
     }
 
-    fn restart(&mut self) {
-        self.target = lessons(self.lang)[self.lesson].text.chars().collect();
+    /// สุ่มคำชุดใหม่ (ไม่ซ้ำรอบก่อน)
+    fn new_round(&mut self) {
+        self.target = self.words.round(self.lang, self.level).chars().collect();
+        self.reset_progress();
+    }
+
+    /// พิมพ์ชุดเดิมซ้ำตั้งแต่ต้น
+    fn retry(&mut self) {
+        self.reset_progress();
+    }
+
+    fn reset_progress(&mut self) {
         self.typed.clear();
         self.started = None;
         self.finished = None;
         self.keystrokes = 0;
         self.mistakes = 0;
+        self.miss_by_char.clear();
         self.last_wrong_key = None;
     }
 
     fn set_lang(&mut self, lang: Lang) {
         if self.lang != lang {
             self.lang = lang;
-            self.lesson = 0;
-            self.miss_by_char.clear();
-            self.restart();
+            self.save();
+            self.new_round();
         }
     }
 
-    fn goto_lesson(&mut self, i: usize) {
-        let n = lessons(self.lang).len();
-        self.lesson = i % n;
-        self.restart();
+    fn set_level(&mut self, level: usize) {
+        let level = level.clamp(1, words::LEVELS);
+        if self.level != level {
+            self.level = level;
+            self.save();
+            self.new_round();
+        }
+    }
+
+    fn save(&self) {
+        settings::save(&settings::Settings { lang: self.lang, level: self.level });
+    }
+
+    fn typing(&self) -> bool {
+        self.started.is_some() && self.finished.is_none()
     }
 
     fn elapsed(&self) -> Duration {
@@ -253,15 +247,33 @@ impl App {
                     self.held.push(p);
                 }
             }
-            if modifiers.ctrl || modifiers.alt || modifiers.command {
+            // Ctrl+1–6 เปลี่ยนระดับ (ใช้ Ctrl เพราะปุ่มตัวเลขเป็นตัวอักษรไทย เช่น 4 = ภ)
+            if modifiers.ctrl || modifiers.command {
+                if !repeat {
+                    let lvl = match k {
+                        egui::Key::Num1 => Some(1),
+                        egui::Key::Num2 => Some(2),
+                        egui::Key::Num3 => Some(3),
+                        egui::Key::Num4 => Some(4),
+                        egui::Key::Num5 => Some(5),
+                        egui::Key::Num6 => Some(6),
+                        _ => None,
+                    };
+                    if let Some(l) = lvl {
+                        self.set_level(l);
+                    }
+                }
+                continue;
+            }
+            if modifiers.alt {
                 continue;
             }
             match k {
-                egui::Key::Escape => self.restart(),
+                egui::Key::Escape => self.retry(),
                 egui::Key::Backspace => self.backspace(),
                 egui::Key::Enter if !repeat => {
                     if self.finished.is_some() {
-                        self.goto_lesson(self.lesson + 1);
+                        self.new_round();
                     }
                 }
                 egui::Key::F2 if !repeat => {
@@ -303,17 +315,31 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(1000));
         }
 
+        // โหมดโฟกัส: ระหว่างพิมพ์ แถบด้านบนจะจางลง (ชี้เมาส์แล้วกลับมาชัด)
+        let hover_bar = ctx.pointer_hover_pos().is_some_and(|p| self.bar_rect.contains(p));
+        let dim = self.typing() && !hover_bar;
+
         egui::Panel::top("bar")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(20, 12)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 28, right: 28, top: 16, bottom: 8 }))
             .show_separator_line(false)
-            .show(ui, |ui| self.top_bar(ui));
+            .show(ui, |ui| {
+                if dim {
+                    ui.multiply_opacity(0.25);
+                }
+                self.top_bar(ui);
+                self.bar_rect = ui.min_rect();
+            });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(28, 22)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 28, right: 28, top: 8, bottom: 18 }))
             .show(ui, |ui| {
-                self.stats_row(ui);
-                ui.add_space(18.0);
-                self.text_area(ui);
+                if self.finished.is_some() {
+                    self.results(ui);
+                } else {
+                    self.progress_line(ui);
+                    ui.add_space(8.0);
+                    self.text_area(ui);
+                }
                 ui.add_space(22.0);
                 self.keyboard(ui);
             });
@@ -321,43 +347,39 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// แถบเลือกแบบข้อความ (สไตล์ monkeytype): ตัวที่เลือกเป็นสีอำพัน ตัวอื่นจาง
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("ฝึกพิมพ์สัมผัส").size(18.0).color(TEXT).strong());
-            ui.add_space(16.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(egui::RichText::new("ฝึกพิมพ์สัมผัส").size(17.0).color(TEXT).strong());
+            divider(ui);
 
-            for (lang, label) in [(Lang::Th, "ไทย"), (Lang::En, "English")] {
-                let on = self.lang == lang;
-                if ui.add(seg_button(label, on)).clicked() {
+            for (lang, label) in [(Lang::Th, "ไทย"), (Lang::En, "english")] {
+                if text_toggle(ui, label, self.lang == lang).on_hover_text("F2 สลับภาษา").clicked() {
                     self.set_lang(lang);
                 }
             }
+            divider(ui);
 
-            ui.add_space(16.0);
-            let n = lessons(self.lang).len();
-            if ui.add(egui::Button::new("‹").min_size(Vec2::new(28.0, 28.0))).clicked() {
-                self.goto_lesson(self.lesson + n - 1);
+            ui.label(egui::RichText::new("ระดับ").size(14.0).color(FAINT));
+            ui.add_space(2.0);
+            for lvl in 1..=words::LEVELS {
+                let tip = format!(
+                    "{}\n{}\nCtrl+{lvl}",
+                    words::level_name(self.lang, lvl),
+                    words::level_detail(self.lang, lvl)
+                );
+                if text_toggle(ui, &lvl.to_string(), self.level == lvl).on_hover_text(tip).clicked() {
+                    self.set_level(lvl);
+                }
             }
-            egui::ComboBox::from_id_salt("lesson")
-                .width(190.0)
-                .selected_text(format!("{}. {}", self.lesson + 1, lessons(self.lang)[self.lesson].title))
-                .show_ui(ui, |ui| {
-                    for (i, l) in lessons(self.lang).iter().enumerate() {
-                        if ui.selectable_label(i == self.lesson, format!("{}. {}", i + 1, l.title)).clicked() {
-                            self.goto_lesson(i);
-                        }
-                    }
-                });
-            if ui.add(egui::Button::new("›").min_size(Vec2::new(28.0, 28.0))).clicked() {
-                self.goto_lesson(self.lesson + 1);
+            divider(ui);
+
+            if text_toggle(ui, "รอบใหม่", false).on_hover_text("สุ่มคำชุดใหม่").clicked() {
+                self.new_round();
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new("เริ่มใหม่  (Esc)").min_size(Vec2::new(0.0, 28.0))).clicked() {
-                    self.restart();
-                }
-                ui.label(egui::RichText::new("F2 สลับภาษา").color(FAINT).size(13.0));
-                ui.add_space(12.0);
                 self.update_badge(ui);
             });
         });
@@ -392,39 +414,88 @@ impl App {
         }
     }
 
-    fn stats_row(&self, ui: &mut egui::Ui) {
-        let secs = self.elapsed().as_secs();
-        let progress = format!("{}/{}", self.typed.len(), self.target.len());
+    /// บรรทัดเล็ก ๆ เหนือข้อความ: ชื่อระดับ และความคืบหน้า
+    fn progress_line(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            stat(ui, &format!("{:.0}", self.wpm()), "คำ/นาที (WPM)", TEXT);
-            stat(
-                ui,
-                &format!("{:.0}%", self.accuracy()),
-                "ความแม่นยำ",
-                if self.accuracy() >= 95.0 { GOOD } else if self.accuracy() >= 85.0 { TEXT } else { ERROR },
+            ui.label(
+                egui::RichText::new(format!("ระดับ {} · {}", self.level, words::level_name(self.lang, self.level)))
+                    .size(14.0)
+                    .color(MUTED),
             );
-            stat(ui, &format!("{}:{:02}", secs / 60, secs % 60), "เวลา", TEXT);
-            stat(ui, &self.mistakes.to_string(), "พิมพ์ผิด", if self.mistakes > 0 { ERROR } else { TEXT });
-            stat(ui, &progress, "ความคืบหน้า", MUTED);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} / {}", self.typed.len(), self.target.len()))
+                        .size(18.0)
+                        .color(if self.typing() { ACCENT } else { FAINT }),
+                );
+            });
+        });
+    }
 
-            // ตัวที่พลาดบ่อยที่สุด
-            let mut misses: Vec<_> = self.miss_by_char.iter().collect();
-            misses.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-            if !misses.is_empty() {
-                ui.add_space(10.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("พลาดบ่อย").color(MUTED).size(13.0));
-                    ui.horizontal(|ui| {
-                        for (c, n) in misses.iter().take(5) {
-                            let shown = if **c == ' ' { "␣".to_string() } else { show_char(**c) };
-                            ui.label(egui::RichText::new(shown).size(20.0).color(ERROR));
-                            ui.label(egui::RichText::new(format!("×{n}")).size(13.0).color(FAINT));
-                            ui.add_space(6.0);
-                        }
+    /// หน้าสรุปผลเมื่อพิมพ์จบรอบ: ความแม่นยำเป็นตัวหลัก
+    fn results(&self, ui: &mut egui::Ui) {
+        let acc = self.accuracy();
+        let correct = self.typed.iter().filter(|t| t.correct).count();
+        let (praise, color) = match acc {
+            a if a >= 98.0 => ("ยอดเยี่ยม!", GOOD),
+            a if a >= 95.0 => ("เก่งมาก!", GOOD),
+            a if a >= 90.0 => ("ดีมาก", TEXT),
+            a if a >= 80.0 => ("ดีแล้ว ลองให้แม่นขึ้นอีกนิด", TEXT),
+            _ => ("ค่อย ๆ พิมพ์ช้า ๆ ให้แม่นก่อนนะ", ACCENT),
+        };
+        let secs = self.elapsed().as_secs();
+
+        egui::Frame::new()
+            .fill(PANEL)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(28, 22))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("ความแม่นยำ").size(14.0).color(MUTED));
+                        ui.label(egui::RichText::new(format!("{acc:.0}%")).size(56.0).color(color).strong());
+                    });
+                    ui.add_space(28.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(praise).size(24.0).color(TEXT).strong());
+                        ui.label(
+                            egui::RichText::new(format!("ถูก {correct} จาก {} ตัว", self.target.len()))
+                                .size(16.0)
+                                .color(MUTED),
+                        );
                     });
                 });
-            }
-        });
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    stat(ui, &format!("{:.0}", self.wpm()), "คำ/นาที", MUTED);
+                    stat(ui, &format!("{}:{:02}", secs / 60, secs % 60), "เวลา", MUTED);
+                    stat(ui, &self.mistakes.to_string(), "กดผิด", MUTED);
+
+                    let mut misses: Vec<_> = self.miss_by_char.iter().collect();
+                    misses.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+                    if !misses.is_empty() {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new("ตัวที่ต้องฝึกเพิ่ม").color(MUTED).size(13.0));
+                            ui.horizontal(|ui| {
+                                for (c, n) in misses.iter().take(6) {
+                                    let shown = if **c == ' ' { "วรรค".to_string() } else { show_char(**c) };
+                                    ui.label(egui::RichText::new(shown).size(22.0).color(ERROR));
+                                    ui.label(egui::RichText::new(format!("×{n}")).size(13.0).color(FAINT));
+                                    ui.add_space(6.0);
+                                }
+                            });
+                        });
+                    }
+                });
+                ui.add_space(12.0);
+                ui.label(
+                    egui::RichText::new("Enter  เล่นรอบใหม่ (คำชุดใหม่)     Esc  พิมพ์ชุดเดิมอีกครั้ง")
+                        .size(14.0)
+                        .color(FAINT),
+                );
+            });
     }
 
     fn text_area(&self, ui: &mut egui::Ui) {
@@ -469,14 +540,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.label(job);
                 ui.add_space(8.0);
-                let hint = if self.finished.is_some() {
-                    egui::RichText::new(format!(
-                        "จบบทเรียนแล้ว · {:.0} WPM · แม่นยำ {:.0}%   —   กด Enter ไปบทถัดไป หรือ Esc เพื่อฝึกซ้ำ",
-                        self.wpm(),
-                        self.accuracy()
-                    ))
-                    .color(GOOD)
-                } else if let Some(&next) = self.target.get(cur) {
+                let hint = if let Some(&next) = self.target.get(cur) {
                     let finger = self
                         .layout
                         .locate(next, self.lang)
@@ -648,12 +712,27 @@ fn stat(ui: &mut egui::Ui, value: &str, label: &str, color: Color32) {
     ui.add_space(30.0);
 }
 
-fn seg_button(label: &str, on: bool) -> egui::Button<'_> {
-    let text = egui::RichText::new(label).color(if on { ACCENT_INK } else { TEXT });
-    egui::Button::new(text)
-        .fill(if on { ACCENT } else { KEY })
-        .stroke(Stroke::NONE)
-        .min_size(Vec2::new(72.0, 28.0))
+/// ปุ่มแบบข้อความล้วน: เลือกอยู่ = อำพัน, ชี้เมาส์ = สว่างขึ้น, ปกติ = จาง
+fn text_toggle(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+    let font = FontId::proportional(15.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT);
+    let pad = Vec2::new(7.0, 4.0);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + pad * 2.0, egui::Sense::click());
+    let color = if on {
+        ACCENT
+    } else if resp.hovered() {
+        TEXT
+    } else {
+        FAINT
+    };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, color);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn divider(ui: &mut egui::Ui) {
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("|").size(15.0).color(KEY_DOWN));
+    ui.add_space(8.0);
 }
 
 fn style(ctx: &egui::Context) {
@@ -675,10 +754,27 @@ fn style(ctx: &egui::Context) {
         v.widgets.hovered.weak_bg_fill = KEY_DOWN;
         v.widgets.hovered.bg_fill = KEY_DOWN;
         v.widgets.hovered.bg_stroke = Stroke::NONE;
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
+        v.widgets.hovered.expansion = 0.0;
         v.widgets.active.weak_bg_fill = KEY_DOWN;
-        v.widgets.inactive.corner_radius = CornerRadius::same(6);
-        v.widgets.hovered.corner_radius = CornerRadius::same(6);
-        v.widgets.active.corner_radius = CornerRadius::same(6);
+        v.widgets.active.bg_fill = KEY_DOWN;
+        v.widgets.active.bg_stroke = Stroke::NONE;
+        v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
+        v.widgets.active.expansion = 0.0;
+        // สถานะ "เปิดอยู่" ของ dropdown (ค่าเริ่มต้นของ egui เป็นพื้นสว่าง ทำให้ปุ่มขาวโพลน)
+        v.widgets.open.weak_bg_fill = KEY_DOWN;
+        v.widgets.open.bg_fill = KEY_DOWN;
+        v.widgets.open.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
+        v.widgets.open.fg_stroke = Stroke::new(1.0, TEXT);
+        v.widgets.open.expansion = 0.0;
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, KEY);
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.corner_radius = CornerRadius::same(6);
+        }
+        // กรอบรายการที่เด้งลงมา: เส้นขอบบาง สีเดียวกับปุ่ม แทนเส้นขาวหนา
+        v.window_stroke = Stroke::new(1.0, KEY_DOWN);
+        v.menu_corner_radius = CornerRadius::same(8);
+        v.popup_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(110) };
     });
 }
 
