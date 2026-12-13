@@ -1,0 +1,46 @@
+name: build-windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release exe
+        run: cargo build --release
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/TypeTrainer | Out-Null
+          Copy-Item target/release/type-trainer.exe dist/TypeTrainer/TypeTrainer.exe
+          Copy-Item README.md dist/TypeTrainer/README.md
+          Compress-Archive -Path dist/TypeTrainer -DestinationPath dist/TypeTrainer-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TypeTrainer-windows-x64
+          path: dist/TypeTrainer-windows-x64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/TypeTrainer-windows-x64.zip
+          name: TypeTrainer ${{ github.ref_name }}
+          body: |
+            โปรแกรมฝึกพิมพ์สัมผัส ไทย (เกษมณี) / อังกฤษ สำหรับ Windows 10/11 (64-bit)
+
+            **วิธีใช้:** ดาวน์โหลด `TypeTrainer-windows-x64.zip` → แตกไฟล์ → ดับเบิลคลิก `TypeTrainer.exe` (ไม่ต้องติดตั้ง)
+
+            ปุ่มลัด: Esc เริ่มใหม่ · Enter บทถัดไป · F2 สลับภาษา

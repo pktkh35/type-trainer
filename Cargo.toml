@@ -1,0 +1,20 @@
+[package]
+name = "type-trainer"
+version = "0.1.0"
+edition = "2021"
+description = "โปรแกรมฝึกพิมพ์สัมผัส ไทย/อังกฤษ แสดงแป้นพิมพ์และติดตามการกดแบบเรียลไทม์"
+
+[dependencies]
+# ใช้ OpenGL (glow) แทน wgpu: เบากว่า เหมาะกับ i5 gen 4 / RAM 2GB
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+
+# บน Linux ต้องเลือก backend หน้าต่างอย่างน้อยหนึ่งตัว (Windows ไม่ต้อง)
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
