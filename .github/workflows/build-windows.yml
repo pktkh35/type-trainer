@@ -1,5 +1,9 @@
 name: build-windows
 
+# ทุกครั้งที่ push ขึ้น main จะ build แล้วออก Release ตามเวอร์ชันใน Cargo.toml (เช่น v0.2.0)
+# โปรแกรมที่ติดตั้งไว้จะเช็ก Release ล่าสุดและอัปเดตตัวเองอัตโนมัติ
+# ถ้าต้องการออกเวอร์ชันใหม่: แก้ version ใน Cargo.toml แล้ว push
+
 on:
   push:
     branches: [main]
@@ -15,33 +19,42 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test --release
+
       - name: Build release exe
         run: cargo build --release
 
-      - name: Package zip
+      - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/TypeTrainer | Out-Null
           Copy-Item target/release/type-trainer.exe dist/TypeTrainer/TypeTrainer.exe
           Copy-Item README.md dist/TypeTrainer/README.md
           Compress-Archive -Path dist/TypeTrainer -DestinationPath dist/TypeTrainer-windows-x64.zip
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: TypeTrainer-windows-x64
-          path: dist/TypeTrainer-windows-x64.zip
+          Copy-Item target/release/type-trainer.exe dist/TypeTrainer.exe
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
+          tag_name: v${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
+          name: TypeTrainer v${{ steps.ver.outputs.version }}
           make_latest: true
-          files: dist/TypeTrainer-windows-x64.zip
-          name: TypeTrainer v0.1.0
+          files: |
+            dist/TypeTrainer-windows-x64.zip
+            dist/TypeTrainer.exe
           body: |
             โปรแกรมฝึกพิมพ์สัมผัส ไทย (เกษมณี) / อังกฤษ สำหรับ Windows 10/11 (64-bit)
 
-            **วิธีใช้:** ดาวน์โหลด `TypeTrainer-windows-x64.zip` → แตกไฟล์ → ดับเบิลคลิก `TypeTrainer.exe` (ไม่ต้องติดตั้ง)
+            **ติดตั้งครั้งแรก:** ดาวน์โหลด `TypeTrainer-windows-x64.zip` → แตกไฟล์ → ดับเบิลคลิก `TypeTrainer.exe`
+            ตั้งแต่ v0.2.0 โปรแกรมจะอัปเดตตัวเองอัตโนมัติเมื่อมีเวอร์ชันใหม่
 
             ปุ่มลัด: Esc เริ่มใหม่ · Enter บทถัดไป · F2 สลับภาษา
