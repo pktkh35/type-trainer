@@ -82,6 +82,8 @@ struct App {
     shift_held: bool,
     last_wrong_key: Option<(usize, usize)>,
     update: updater::Shared,
+    /// ยังอยู่หน้าโหลด (รอเช็กเวอร์ชัน/อัปเดต)
+    loading: bool,
     /// ตำแหน่งแถบด้านบน ใช้เช็กว่าเมาส์ชี้อยู่ไหม (โหมดโฟกัส)
     bar_rect: Rect,
 }
@@ -108,6 +110,7 @@ impl App {
             last_wrong_key: None,
             update: updater::spawn_check(cc.egui_ctx.clone()),
             bar_rect: Rect::NOTHING,
+            loading: true,
         };
         app.new_round();
         app
@@ -308,6 +311,18 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
+        if self.loading {
+            let state = self.update.lock().map(|g| g.clone()).unwrap_or(updater::UpdateState::UpToDate);
+            match state {
+                updater::UpdateState::Checking => return loading_screen(ui, "กำลังตรวจสอบเวอร์ชัน…", None),
+                updater::UpdateState::Downloading { version, progress } => {
+                    return loading_screen(ui, &format!("กำลังอัปเดตเป็น v{version}"), Some(progress));
+                }
+                // ถ้าเปิดใหม่ไม่สำเร็จ จะเข้าโปรแกรมและมีปุ่ม "เปิดใหม่" บนแถบด้านบน
+                updater::UpdateState::Installed { .. } if updater::relaunch(ctx) => return,
+                _ => self.loading = false,
+            }
+        }
         self.handle_input(ctx);
 
         // ระหว่างพิมพ์ อัปเดตตัวจับเวลาทุก 1 วินาทีเท่านั้น (ไม่วาดรัวทุกเฟรม ประหยัด CPU)
@@ -691,6 +706,25 @@ impl App {
 }
 
 // ---------- ส่วนช่วย ----------
+fn loading_screen(ui: &mut egui::Ui, message: &str, progress: Option<f32>) {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.35);
+            ui.label(egui::RichText::new("ฝึกพิมพ์สัมผัส").size(28.0).color(TEXT).strong());
+            ui.add_space(18.0);
+            ui.add(egui::Spinner::new().size(32.0).color(ACCENT));
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new(message).size(16.0).color(MUTED));
+            if let Some(p) = progress {
+                ui.add_space(8.0);
+                ui.add(egui::ProgressBar::new(p).desired_width(320.0).fill(ACCENT).show_percentage());
+            }
+            ui.add_space(18.0);
+            ui.label(egui::RichText::new(format!("v{}", updater::CURRENT)).size(13.0).color(FAINT));
+        });
+    });
+}
+
 fn is_combining(c: char) -> bool {
     matches!(c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')
 }
@@ -784,6 +818,7 @@ fn install_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\LeelawUI.ttf",
         "C:\\Windows\\Fonts\\leelawad.ttf",
         "C:\\Windows\\Fonts\\tahoma.ttf",
+        "/System/Library/Fonts/Supplemental/Ayuthaya.ttf",
         "/usr/share/fonts/truetype/tlwg/Loma.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
     ];

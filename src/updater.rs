@@ -1,8 +1,8 @@
 //! อัปเดตอัตโนมัติจาก GitHub Releases
 //!
-//! ตอนเปิดโปรแกรมจะเช็กเวอร์ชันล่าสุดใน thread แยก (ไม่หน่วงหน้าจอ)
-//! ถ้ามีเวอร์ชันใหม่กว่า จะดาวน์โหลด `TypeTrainer.exe` มาแทนไฟล์เดิมเงียบ ๆ
-//! เวอร์ชันใหม่จะมีผลเมื่อเปิดโปรแกรมครั้งถัดไป หรือกด "เปิดใหม่" ได้ทันที
+//! ตอนเปิดโปรแกรมจะแสดงหน้าโหลดและเช็กเวอร์ชันล่าสุดใน thread แยก
+//! ถ้ามีเวอร์ชันใหม่กว่า จะดาวน์โหลด `TypeTrainer.exe` มาแทนไฟล์เดิม แล้วเปิดโปรแกรมใหม่เอง
+//! ถ้าเช็กหรืออัปเดตไม่ได้ (เช่น ไม่มีเน็ต) จะเข้าโปรแกรมตามปกติ
 
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -28,20 +28,29 @@ pub enum UpdateState {
 
 pub type Shared = Arc<Mutex<UpdateState>>;
 
+/// ใส่ให้โปรแกรมที่เปิดใหม่หลังอัปเดต จะได้ไม่เช็กซ้ำ (กันวนอัปเดต-เปิดใหม่ไม่จบ)
+const UPDATED_FLAG: &str = "--updated";
+
 pub fn spawn_check(ctx: egui::Context) -> Shared {
+    if std::env::args().any(|a| a == UPDATED_FLAG) {
+        return Arc::new(Mutex::new(UpdateState::UpToDate));
+    }
     let state: Shared = Arc::new(Mutex::new(UpdateState::Checking));
     let st = state.clone();
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("updater".into())
         .spawn(move || {
-            // รอให้หน้าต่างขึ้นก่อน จะได้ไม่แย่งเครื่องตอนเปิดโปรแกรม
-            std::thread::sleep(Duration::from_secs(2));
             let result = run(&st, &ctx);
             if let Err(e) = result {
                 set(&st, &ctx, UpdateState::Failed(e));
             }
-        })
-        .ok();
+        });
+    if let Err(e) = spawned {
+        // ห้ามค้างที่ Checking ไม่งั้นติดหน้าโหลดตลอด
+        if let Ok(mut g) = state.lock() {
+            *g = UpdateState::Failed(e.to_string());
+        }
+    }
     state
 }
 
@@ -66,6 +75,10 @@ fn run(st: &Shared, ctx: &egui::Context) -> Result<(), String> {
         .get(&url)
         .header("User-Agent", "type-trainer-updater")
         .header("Accept", "application/vnd.github+json")
+        // ผู้ใช้รออยู่หน้าโหลด เน็ตมีปัญหาต้องยอมแพ้เร็ว
+        .config()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .build()
         .call()
         .map_err(|e| format!("เช็กอัปเดตไม่ได้: {e}"))?
         .body_mut()
@@ -155,12 +168,13 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 /// เปิดโปรแกรมตัวใหม่แล้วปิดตัวเดิม
-pub fn relaunch(ctx: &egui::Context) {
-    if let Ok(exe) = std::env::current_exe() {
-        if std::process::Command::new(exe).spawn().is_ok() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+pub fn relaunch(ctx: &egui::Context) -> bool {
+    let ok = std::env::current_exe()
+        .is_ok_and(|exe| std::process::Command::new(exe).arg(UPDATED_FLAG).spawn().is_ok());
+    if ok {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
+    ok
 }
 
 #[cfg(test)]
